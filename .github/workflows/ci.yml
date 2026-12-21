@@ -1,5 +1,6 @@
 name: CI
-on:
+# template: skeleton-container@1.0.0,python-pip-setup@1.0.0,python-pip-install@2.0.0,python-pip-lint@2.0.0,python-pip-test@2.0.0,python-pip-security@2.0.0,build-python@1.0.0,publish-ecr@1.0.0
+'on':
   push:
     branches:
     - main
@@ -17,7 +18,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     timeout-minutes: 20
   install:
     runs-on: ubuntu-latest
@@ -26,7 +27,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     - run: pip install --break-system-packages -r requirements.txt
     timeout-minutes: 20
   lint:
@@ -36,7 +37,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     - run: pip install --break-system-packages ruff
     - run: ruff check .
     timeout-minutes: 20
@@ -47,7 +48,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     - run: pip install --break-system-packages -r requirements.txt
     - run: pytest -q
     timeout-minutes: 20
@@ -58,7 +59,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     - run: pip install --break-system-packages pip-audit bandit
       continue-on-error: true
     - run: pip-audit --requirement requirements.txt
@@ -72,7 +73,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: '3.11'
     - run: pip install --break-system-packages build
     - run: python -m build
     needs:
@@ -81,6 +82,64 @@ jobs:
     - lint
     - test
     - security
+    timeout-minutes: 20
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      LAMBDA_ARCH: x86_64
+    steps:
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - uses: aws-actions/amazon-ecr-login@v2
+      id: login-ecr
+    - uses: docker/build-push-action@v6
+      id: push
+      with:
+        context: .
+        push: true
+        platforms: linux/amd64
+        tags: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
+        build-args: 'LAMBDA_ARCH=x86_64
+
+          '
+    - uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
+        ignore-unfixed: true
+        exit-code: '0'
+        severity: CRITICAL,HIGH
+    - run: echo "digest=${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+    - name: Write deploy contract
+      run: |
+        set -euo pipefail
+        cat > contract.json <<'CONTRACT_JSON'
+        {"ci_workflow_name": "CI", "consumer": {"environment": "production", "provider": "", "secrets": ["API_GATEWAY_URL", "AWS_DEPLOY_ROLE_ARN", "AWS_REGION", "ECR_REPOSITORY_URL", "LAMBDA_FUNCTION_NAME"], "service": "app", "target_type": "lambda"}, "contract_version": "1.0", "producer": {"digest": null, "image": "app", "platform": "linux/amd64", "registry": "${{ steps.login-ecr.outputs.registry }}", "registry_host": "${{ steps.login-ecr.outputs.registry }}", "registry_kind": "ecr", "scan_result": "", "tag": "", "type": "container_registry"}, "requirements": {"digest_required": true, "healthcheck": "/health", "secrets_closed_set": true}}
+        CONTRACT_JSON
+        digest="${{ steps.push.outputs.digest }}"
+        if [ -z "$digest" ] || [ "$digest" = "null" ]; then
+          reg="$(jq -r '.producer.registry_host // .producer.registry // empty' contract.json)"
+          img="$(jq -r '.producer.image // empty' contract.json | tr '[:upper:]' '[:lower:]')"
+          tag="$(jq -r '.producer.tag // empty' contract.json)"
+          digest="$(docker buildx imagetools inspect "${reg}/${img}:${tag}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
+        fi
+        test -n "$digest" && test "$digest" != "null" || { echo 'missing image digest from push' >&2; exit 1; }
+        jq --arg d "$digest" '.producer.digest = $d' contract.json > contract.tmp && mv contract.tmp contract.json
+        test -s contract.json
+    - name: Upload deploy contract
+      uses: actions/upload-artifact@v4
+      with:
+        name: deploy-contract
+        path: contract.json
+    needs:
+    - build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 20
   dependency-review:
     runs-on: ubuntu-latest
