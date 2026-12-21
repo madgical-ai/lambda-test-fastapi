@@ -1,0 +1,234 @@
+'on':
+  workflow_run:
+    workflows:
+    - CI
+    types:
+    - completed
+    branches:
+    - main
+    - cicd-ai-*
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image sha to deploy (40-hex)
+        required: true
+        type: string
+concurrency:
+  group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
+  cancel-in-progress: false
+name: CD - Deploy to Lambda
+permissions:
+  contents: read
+jobs:
+  deploy:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    environment: staging
+    outputs:
+      prev_version: ${{ steps.alias.outputs.prev_version }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: deploy-contract-${{ matrix.service }}
+        path: deploy-contract
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+      if: github.event_name == 'workflow_run'
+    - name: Verify deploy contract digest
+      run: 'set -euo pipefail
+
+        digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)"
+
+        test -n "$digest" && test "$digest" != "null" || { echo ''missing digest''; exit 1; }
+
+        '
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Capture current live alias version
+      id: alias
+      run: 'set -euo pipefail
+
+        prev="$(aws lambda get-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --query FunctionVersion --output text 2>/dev/null || true)"
+
+        if [ -z "$prev" ] || [ "$prev" = "None" ]; then prev="1"; fi
+
+        echo "prev_version=$prev" >> "$GITHUB_OUTPUT"
+
+        '
+    - name: Update Lambda container image
+      run: 'set -euo pipefail
+
+        image_uri="$(jq -r ''.producer.registry + "/" + .producer.image + "@" + .producer.digest'' deploy-contract/contract.json)"
+
+        aws lambda update-function-code --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --image-uri "$image_uri"
+
+        aws lambda wait function-updated-v2 --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}"
+
+        '
+    - name: Publish Lambda version
+      id: publish
+      run: 'set -euo pipefail
+
+        version="$(aws lambda publish-version --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --query Version --output text)"
+
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+        '
+    - name: Move live alias
+      run: 'set -euo pipefail
+
+        version="${{ steps.publish.outputs.version }}"
+
+        aws lambda update-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --function-version "$version" || aws lambda create-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --function-version "$version"
+
+        '
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: 'reports/**
+
+          dist/**
+
+          '
+        if-no-files-found: warn
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          env_key: APP
+          health_path: /
+          port: 8000
+        - service: app
+          env_key: APP
+          health_path: /health
+          port: 8002
+  healthcheck:
+    name: Post-deploy healthcheck
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Verify live Lambda health
+      run: "set -euo pipefail\nstate=\"$(aws lambda get-function-configuration --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --query State --output text)\"\ntest \"$state\" = \"Active\"\nbase=\"${{ secrets.API_GATEWAY_URL }}\"\nbase=\"${base%/}\"\nfor i in $(seq 1 10); do\n  for path in /health /health/ /; do\n    curl -fsS \"$base$path\" && exit 0\n  done\n  sleep 6\ndone\necho \"Lambda healthcheck failed\" >&2\nexit 1\n"
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: 'reports/**
+
+          dist/**
+
+          '
+        if-no-files-found: warn
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          env_key: APP
+          health_path: /
+          port: 8000
+        - service: app
+          env_key: APP
+          health_path: /health
+          port: 8002
+  promote_production:
+    name: Promote to production
+    needs:
+    - deploy
+    - healthcheck
+    if: ${{ success() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment: production
+    steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Confirm production promotion
+      run: 'set -euo pipefail
+
+        aws lambda get-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --query FunctionVersion --output text
+
+        base="${{ secrets.API_GATEWAY_URL }}"; base="${base%/}"; curl -fsS "$base/health" || curl -fsS "$base/health/" || curl -fsS "$base/"
+
+        '
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          env_key: APP
+          health_path: /
+          port: 8000
+        - service: app
+          env_key: APP
+          health_path: /health
+          port: 8002
+  rollback:
+    name: Rollback on failure
+    needs:
+    - deploy
+    - healthcheck
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        aws-region: ${{ secrets.AWS_REGION }}
+    - name: Rollback live alias
+      run: 'set -euo pipefail
+
+        prev="${{ needs.deploy.outputs.prev_version }}"
+
+        test -n "$prev" && test "$prev" != "None" || { echo ''missing previous version''; exit 1; }
+
+        aws lambda update-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --function-version "$prev"'
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ github.job }}-artifacts
+        path: 'reports/**
+
+          dist/**
+
+          '
+        if-no-files-found: warn
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          env_key: APP
+          health_path: /
+          port: 8000
+        - service: app
+          env_key: APP
+          health_path: /health
+          port: 8002
