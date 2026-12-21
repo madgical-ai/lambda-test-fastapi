@@ -1,0 +1,164 @@
+name: CI
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  IMAGE_TAG: ${{ github.sha }}
+  REGISTRY_KIND: ecr
+  LAMBDA_ARCH: x86_64
+  PLATFORM: linux/amd64
+jobs:
+  validate:
+    name: Validate (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          path: .
+          install_dir: .
+          language: python
+          runtime_version: '3.11'
+          package_manager: unknown
+        - service: app
+          path: .
+          install_dir: .
+          language: python
+          runtime_version: '3.12'
+          package_manager: pip
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Set up Node.js
+      if: matrix.language == 'node'
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.runtime_version }}
+    - name: Set up Python
+      if: matrix.language == 'python'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.runtime_version }}
+    - name: Set up Go
+      if: matrix.language == 'golang'
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ matrix.runtime_version }}
+    - name: Install Node dependencies
+      if: matrix.language == 'node'
+      working-directory: ${{ matrix.install_dir }}
+      run: if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then
+        npm install; fi
+    - name: Install Python dependencies
+      if: matrix.language == 'python'
+      working-directory: ${{ matrix.path }}
+      run: if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+    - name: Lint & syntax check
+      continue-on-error: true
+      working-directory: ${{ matrix.path }}
+      run: if [ "${{ matrix.language }}" = 'node' ]; then npm run lint --if-present;
+        elif [ "${{ matrix.language }}" = 'python' ]; then python -m compileall -q
+        .; elif [ "${{ matrix.language }}" = 'golang' ]; then go vet ./...; fi
+  test:
+    name: Test (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+    - validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          path: .
+          install_dir: .
+          language: python
+          runtime_version: '3.11'
+          package_manager: unknown
+        - service: app
+          path: .
+          install_dir: .
+          language: python
+          runtime_version: '3.12'
+          package_manager: pip
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Set up Node.js
+      if: matrix.language == 'node'
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.runtime_version }}
+    - name: Set up Python
+      if: matrix.language == 'python'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.runtime_version }}
+    - name: Set up Go
+      if: matrix.language == 'golang'
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ matrix.runtime_version }}
+    - name: Install Node dependencies
+      if: matrix.language == 'node'
+      working-directory: ${{ matrix.install_dir }}
+      run: if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then
+        npm install; fi
+    - name: Install Python dependencies
+      if: matrix.language == 'python'
+      working-directory: ${{ matrix.path }}
+      run: if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+    - name: Build & Test service
+      continue-on-error: true
+      working-directory: ${{ matrix.path }}
+      env:
+        DISABLE_ESLINT_PLUGIN: 'true'
+        CI: 'false'
+      run: if [ "${{ matrix.language }}" = 'node' ]; then npm run build --if-present
+        && if [ -f package.json ] && ! grep -q 'no test specified' package.json; then
+        npm test --if-present; else echo 'No tests configured'; fi; elif [ "${{ matrix.language
+        }}" = 'python' ]; then if find . -maxdepth 3 \( -name 'test_*.py' -o -name
+        '*_test.py' \) | grep -q .; then python -m unittest discover -p 'test_*.py';
+        else echo 'No tests configured'; fi; elif [ "${{ matrix.language }}" = 'golang'
+        ]; then go test ./...; fi
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+    - validate
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Dependency scan (Trivy FS)
+      continue-on-error: true
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        scan-type: fs
+        scan-ref: .
+        severity: CRITICAL,HIGH
+    - name: Secret scan (TruffleHog)
+      if: ${{ env.ACT != 'true' }}
+      continue-on-error: true
+      uses: trufflesecurity/trufflehog@v3.88.2
+      with:
+        path: .
+        only-verified: true
+        fail: false
+    - name: Code scan (Semgrep)
+      continue-on-error: true
+      uses: returntocorp/semgrep-action@v1
+      with:
+        config: auto
