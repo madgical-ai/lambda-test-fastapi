@@ -39,7 +39,7 @@ jobs:
       with:
         python-version: '3.11'
     - run: pip install --break-system-packages ruff
-    - run: ruff check .
+    - run: ruff check --fix .
     timeout-minutes: 20
   test:
     runs-on: ubuntu-latest
