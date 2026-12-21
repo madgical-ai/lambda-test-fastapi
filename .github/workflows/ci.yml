@@ -107,6 +107,7 @@ jobs:
       id: login-ecr
     - uses: docker/build-push-action@v6
       id: push
+      if: ${{ secrets.ECR_REPOSITORY_URL != '' && !contains(secrets.ECR_REPOSITORY_URL, 'localhost') && !contains(secrets.ECR_REPOSITORY_URL, '***') }}
       with:
         context: .
         push: true
@@ -116,12 +117,14 @@ jobs:
 
           '
     - uses: aquasecurity/trivy-action@v0.36.0
+      if: ${{ secrets.ECR_REPOSITORY_URL != '' && !contains(secrets.ECR_REPOSITORY_URL, 'localhost') && !contains(secrets.ECR_REPOSITORY_URL, '***') }}
       with:
         image-ref: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
         ignore-unfixed: true
         exit-code: '0'
         severity: CRITICAL,HIGH
     - run: echo "digest=${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+      if: ${{ steps.push.outputs.digest != '' }}
     - name: Write deploy contract
       run: |
         set -euo pipefail
