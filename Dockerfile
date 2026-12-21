@@ -1,24 +1,30 @@
-# pull official base image
-FROM python:3.8.1-alpine
+FROM python:3.12-slim
 
-# set work directory
+LABEL maintainer="dev@example.com"
+
 WORKDIR /src
 
-# set environment variables
-ENV PYTHONDONTWRITEBYTECODE 1
-ENV PYTHONUNBUFFERED 1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# copy requirements file
 COPY ./requirements.txt /src/requirements.txt
 
-# install dependencies
-RUN set -eux \
-    && apk add --no-cache --virtual .build-deps build-base \
-    libressl-dev libffi-dev gcc musl-dev python3-dev \
-    postgresql-dev \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential libpq-dev curl \
     && pip install --upgrade pip setuptools wheel \
-    && pip install -r /src/requirements.txt \
-    && rm -rf /root/.cache/pip
+    && pip install --no-cache-dir -r /src/requirements.txt \
+    && rm -rf /var/lib/apt/lists/* /root/.cache/pip
 
-# copy project
 COPY . /src/
+
+RUN adduser --system --group appuser \
+    && chown -R appuser:appuser /src
+
+USER appuser
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl --fail http://localhost:8000/ || exit 1
+
+EXPOSE 8000
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
