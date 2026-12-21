@@ -55,7 +55,7 @@ jobs:
         pip install --break-system-packages httptools==0.6.4 uvicorn==0.30.6 starlette==0.37.2
         pip install --break-system-packages 'pytest<8.0'
     - name: Execute unit_test
-      run: python -m pytest
+      run: python -m pytest --assert=plain
       if: ${{ env.ACT != 'true' }}
     - name: Execute integration_test
       run: echo 'Executing integration_test'
