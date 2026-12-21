@@ -1,3 +1,4 @@
+name: CD - Deploy to Lambda
 'on':
   workflow_run:
     workflows:
@@ -16,7 +17,6 @@
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD - Deploy to Lambda
 permissions:
   contents: read
 jobs:
@@ -31,6 +31,18 @@ jobs:
     environment: staging
     outputs:
       prev_version: ${{ steps.alias.outputs.prev_version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - service: app
+          env_key: APP
+          health_path: /
+          port: 8000
+        - service: app
+          env_key: APP
+          health_path: /health
+          port: 8002
     steps:
     - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
@@ -43,9 +55,11 @@ jobs:
     - name: Verify deploy contract digest
       run: 'set -euo pipefail
 
-        digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)"
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then digest="${{ inputs.image_tag }}" else digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)" fi
 
         test -n "$digest" && test "$digest" != "null" || { echo ''missing digest''; exit 1; }
+
+        echo "digest=$digest" >> "$GITHUB_ENV"
 
         '
     - uses: aws-actions/configure-aws-credentials@v4
@@ -66,9 +80,9 @@ jobs:
     - name: Update Lambda container image
       run: 'set -euo pipefail
 
-        image_uri="$(jq -r ''.producer.registry + "/" + .producer.image + "@" + .producer.digest'' deploy-contract/contract.json)"
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then registry="${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com" image="${{ github.repository }}" digest="${{ inputs.image_tag }}" else registry="$(jq -r ''.producer.registry'' deploy-contract/contract.json)" image="$(jq -r ''.producer.image // (env.GITHUB_REPOSITORY | ascii_downcase)'' deploy-contract/contract.json)" digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)" fi
 
-        aws lambda update-function-code --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --image-uri "$image_uri"
+        aws lambda update-function-code --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --image-uri "${registry}/${image}@${digest}"
 
         aws lambda wait function-updated-v2 --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}"
 
@@ -100,18 +114,7 @@ jobs:
 
           '
         if-no-files-found: warn
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - service: app
-          env_key: APP
-          health_path: /
-          port: 8000
-        - service: app
-          env_key: APP
-          health_path: /health
-          port: 8002
+    name: Deploy to staging
   healthcheck:
     name: Post-deploy healthcheck
     needs: deploy
