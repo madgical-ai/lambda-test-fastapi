@@ -53,7 +53,7 @@ jobs:
       run: |
         pip install --break-system-packages --no-deps -r requirements.txt
         pip install --break-system-packages httptools==0.6.4 uvicorn==0.30.6 starlette==0.37.2
-        pip install --break-system-packages pytest attr
+        pip install --break-system-packages 'pytest<8.0' attr
     - name: Execute unit_test
       run: python -m pytest
       if: ${{ env.ACT != 'true' }}
