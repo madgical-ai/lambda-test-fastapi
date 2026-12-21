@@ -29,7 +29,9 @@ jobs:
       with:
         python-version: ${{ env.PYTHON_VERSION }}
     - name: Install dependencies
-      run: pip install --break-system-packages -r requirements.txt
+      run: |
+        pip install --break-system-packages --no-deps -r requirements.txt
+        pip install --break-system-packages httptools==0.6.4 uvicorn==0.30.6 starlette==0.37.2
     - name: Execute lint
       run: python -m py_compile $(git ls-files '*.py')
       if: ${{ env.ACT != 'true' }}
@@ -48,7 +50,9 @@ jobs:
       with:
         python-version: ${{ env.PYTHON_VERSION }}
     - name: Install dependencies
-      run: pip install --break-system-packages -r requirements.txt
+      run: |
+        pip install --break-system-packages --no-deps -r requirements.txt
+        pip install --break-system-packages httptools==0.6.4 uvicorn==0.30.6 starlette==0.37.2
     - name: Execute unit_test
       run: python -m pytest
       if: ${{ env.ACT != 'true' }}
@@ -77,7 +81,9 @@ jobs:
       with:
         python-version: ${{ env.PYTHON_VERSION }}
     - name: Install dependencies
-      run: pip install --break-system-packages -r requirements.txt
+      run: |
+        pip install --break-system-packages --no-deps -r requirements.txt
+        pip install --break-system-packages httptools==0.6.4 uvicorn==0.30.6 starlette==0.37.2
     - name: Setup Trivy
       uses: aquasecurity/setup-trivy@v0.3.1
       with:
