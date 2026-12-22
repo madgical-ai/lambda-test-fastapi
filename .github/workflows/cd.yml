@@ -1,7 +1,7 @@
 'on':
   workflow_run:
     workflows:
-    - CI
+    - ci.yml
     types:
     - completed
     branches:
@@ -16,12 +16,13 @@
 concurrency:
   group: deploy-${{ github.event.workflow_run.head_sha || inputs.image_tag }}
   cancel-in-progress: false
-name: CD - Deploy to Lambda
+name: CD - Deploy to AWS Lambda
 permissions:
   contents: read
 jobs:
   deploy:
     timeout-minutes: 30
+    name: Deploy to staging
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
     permissions:
@@ -32,6 +33,7 @@ jobs:
     outputs:
       prev_version: ${{ steps.alias.outputs.prev_version }}
     steps:
+    - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
       if: github.event_name == 'workflow_run'
       with:
@@ -39,10 +41,6 @@ jobs:
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - uses: actions/checkout@v4
-    - name: Resolve image from contract
-      id: contract
-      run: "set -euo pipefail\nkind=\"$(jq -r '.producer.registry_kind // \"ghcr\"' deploy-contract/contract.json)\"\nreg=\"$(jq -r '.producer.registry_host // .producer.registry // empty' deploy-contract/contract.json)\"\nif [ -z \"$reg\" ] || [ \"$reg\" = \"null\" ]; then\n  if [ \"$kind\" = \"ecr\" ]; then echo 'contract missing producer.registry_host for ecr' >&2; exit 1; fi\n  reg=\"ghcr.io\"\nfi\nimg=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')\"\nif [ -z \"$img\" ] || [ \"$img\" = \"null\" ]; then\n  if [ \"$kind\" = \"ecr\" ]; then echo 'contract missing producer.image for ecr' >&2; exit 1; fi\n  img=\"$(echo \"${{ github.repository }}\" | tr '[:upper:]' '[:lower:]')\"\nfi\ndig=\"$(jq -r '.producer.digest // empty' deploy-contract/contract.json)\"\ntest -n \"$reg\" && test -n \"$img\" && test -n \"$dig\" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }\necho \"image=${reg}/${img}@${dig}\" >> \"$GITHUB_OUTPUT\"\n"
     - name: Verify deploy contract digest
       if: github.event_name == 'workflow_run'
       run: 'set -euo pipefail
@@ -52,7 +50,12 @@ jobs:
         test -n "$digest" && test "$digest" != "null" || { echo ''missing digest''; exit 1; }
 
         '
-    - uses: aws-actions/configure-aws-credentials@v4
+    - name: Extract image reference from contract
+      id: contract
+      if: github.event_name == 'workflow_run'
+      run: "set -euo pipefail\nregistry=\"$(jq -r '.producer.registry' deploy-contract/contract.json)\"\nimage=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json)\"\ndigest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\ntest -n \"$registry\" && test \"$registry\" != \"null\" || { echo 'missing registry'; exit 1; }\ntest -n \"$digest\" && test \"$digest\" != \"null\" || { echo 'missing digest'; exit 1; }\nif [ -z \"$image\" ] || [ \"$image\" = \"null\" ]; then\n  image=\"${GITHUB_REPOSITORY,,}\"\nfi\necho \"image=${registry}/${image}@${digest}\" >> \"$GITHUB_OUTPUT\"\n"
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
@@ -68,7 +71,7 @@ jobs:
 
         '
     - name: Update Lambda container image
-      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  image_uri=\"$(jq -r '.producer.registry + \"/\" + .producer.image + \"@\" + .producer.digest' deploy-contract/contract.json)\"\nelse\n  image_uri=\"${{ steps.contract.outputs.image }}@${{ inputs.image_tag }}\"\nfi\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image_uri\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
+      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nelse\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nfi\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image_uri\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
     - name: Publish Lambda version
       id: publish
       run: 'set -euo pipefail
