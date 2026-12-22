@@ -71,7 +71,7 @@ jobs:
 
         '
     - name: Update Lambda container image
-      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nelse\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nfi\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image_uri\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
+      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nelse\n  image_uri=\"${{ steps.contract.outputs.image }}\"\nfi\ntest -n \"$image_uri\" && test \"$image_uri\" != \"null\" || { echo 'Image URI is empty; cannot update Lambda function code.'; exit 1; }\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image_uri\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
     - name: Publish Lambda version
       id: publish
       run: 'set -euo pipefail
