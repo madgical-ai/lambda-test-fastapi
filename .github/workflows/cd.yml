@@ -1,4 +1,4 @@
-'on':
+on:
   workflow_run:
     workflows:
     - CI
@@ -32,6 +32,7 @@ jobs:
     outputs:
       prev_version: ${{ steps.alias.outputs.prev_version }}
     steps:
+    - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
       if: github.event_name == 'workflow_run'
       with:
@@ -39,7 +40,6 @@ jobs:
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-    - uses: actions/checkout@v4
     - name: Resolve image from contract
       id: contract
       run: "set -euo pipefail\nkind=\"$(jq -r '.producer.registry_kind // \"ghcr\"' deploy-contract/contract.json)\"\nreg=\"$(jq -r '.producer.registry_host // .producer.registry // empty' deploy-contract/contract.json)\"\nif [ -z \"$reg\" ] || [ \"$reg\" = \"null\" ]; then\n  if [ \"$kind\" = \"ecr\" ]; then echo 'contract missing producer.registry_host for ecr' >&2; exit 1; fi\n  reg=\"ghcr.io\"\nfi\nimg=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json | tr '[:upper:]' '[:lower:]')\"\nif [ -z \"$img\" ] || [ \"$img\" = \"null\" ]; then\n  if [ \"$kind\" = \"ecr\" ]; then echo 'contract missing producer.image for ecr' >&2; exit 1; fi\n  img=\"$(echo \"${{ github.repository }}\" | tr '[:upper:]' '[:lower:]')\"\nfi\ndig=\"$(jq -r '.producer.digest // empty' deploy-contract/contract.json)\"\ntest -n \"$reg\" && test -n \"$img\" && test -n \"$dig\" || { echo 'contract missing producer registry/image/digest' >&2; exit 1; }\necho \"image=${reg}/${img}@${dig}\" >> \"$GITHUB_OUTPUT\"\n"
@@ -167,7 +167,10 @@ jobs:
 
         prev="${{ needs.deploy.outputs.prev_version }}"
 
-        test -n "$prev" && test "$prev" != "None" || { echo ''missing previous version''; exit 1; }
+        if [ -z "$prev" ] || [ "$prev" = "None" ]; then
+          echo "No previous version captured; skipping rollback"
+          exit 0
+        fi
 
         aws lambda update-alias --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --name live --function-version "$prev"'
     - name: Upload artifacts
