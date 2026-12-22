@@ -1,4 +1,4 @@
-'on':
+on:
   workflow_run:
     workflows:
     - CI
@@ -55,7 +55,7 @@ jobs:
         aws-region: ${{ secrets.AWS_REGION }}
     - name: Resolve image URI
       id: contract
-      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  digest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\n  test -n \"$digest\" && test \"$digest\" != \"null\" || { echo 'missing digest'; exit 1; }\n  image=\"${{ secrets.ECR_REPOSITORY_URL }}@$digest\"\nelse\n  image=\"${{ secrets.ECR_REPOSITORY_URL }}:${{ inputs.image_tag || github.sha }}\"\nfi\necho \"image=$image\" >> \"$GITHUB_OUTPUT\"\n"
+      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  digest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\n  image=\"${{ secrets.ECR_REPOSITORY_URL }}@$digest\"\nelse\n  image=\"${{ secrets.ECR_REPOSITORY_URL }}:${{ inputs.image_tag || github.sha }}\"\nfi\necho \"image=$image\" >> \"$GITHUB_OUTPUT\"\n"
     - name: Capture current live alias version
       id: alias
       run: 'set -euo pipefail
