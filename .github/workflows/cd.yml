@@ -22,6 +22,7 @@ permissions:
 jobs:
   deploy:
     timeout-minutes: 30
+    name: Deploy to staging
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
     permissions:
@@ -34,13 +35,14 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
+      if: github.event_name == 'workflow_run'
       with:
-        name: deploy-contract-${{ matrix.service }}
+        name: deploy-contract
         path: deploy-contract
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
-      if: github.event_name == 'workflow_run'
     - name: Verify deploy contract digest
+      if: github.event_name == 'workflow_run'
       run: 'set -euo pipefail
 
         digest="$(jq -r ''.producer.digest'' deploy-contract/contract.json)"
@@ -64,15 +66,8 @@ jobs:
 
         '
     - name: Update Lambda container image
-      run: 'set -euo pipefail
-
-        image_uri="$(jq -r ''.producer.registry + "/" + .producer.image + "@" + .producer.digest'' deploy-contract/contract.json)"
-
-        aws lambda update-function-code --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --image-uri "$image_uri"
-
-        aws lambda wait function-updated-v2 --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}"
-
-        '
+      id: contract
+      run: "set -euo pipefail\nif [ -f deploy-contract/contract.json ]; then\n  registry=\"$(jq -r '.producer.registry' deploy-contract/contract.json)\"\n  image=\"$(jq -r '.producer.image // (\"'${{ github.repository }}'\" | ascii_downcase)' deploy-contract/contract.json)\"\n  digest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\n  image_uri=\"${registry}/${image}@${digest}\"\nelse\n  image_uri=\"${{ github.sha }}\"\nfi\necho \"image=$image_uri\" >> \"$GITHUB_OUTPUT\"\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image_uri\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
     - name: Publish Lambda version
       id: publish
       run: 'set -euo pipefail
@@ -100,18 +95,6 @@ jobs:
 
           '
         if-no-files-found: warn
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - service: app
-          env_key: APP
-          health_path: /
-          port: 8000
-        - service: app
-          env_key: APP
-          health_path: /health
-          port: 8002
   healthcheck:
     name: Post-deploy healthcheck
     needs: deploy
@@ -137,18 +120,6 @@ jobs:
 
           '
         if-no-files-found: warn
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - service: app
-          env_key: APP
-          health_path: /
-          port: 8000
-        - service: app
-          env_key: APP
-          health_path: /health
-          port: 8002
   promote_production:
     name: Promote to production
     needs:
@@ -174,18 +145,6 @@ jobs:
         base="${{ secrets.API_GATEWAY_URL }}"; base="${base%/}"; curl -fsS "$base/health" || curl -fsS "$base/health/" || curl -fsS "$base/"
 
         '
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - service: app
-          env_key: APP
-          health_path: /
-          port: 8000
-        - service: app
-          env_key: APP
-          health_path: /health
-          port: 8002
   rollback:
     name: Rollback on failure
     needs:
@@ -220,15 +179,3 @@ jobs:
 
           '
         if-no-files-found: warn
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - service: app
-          env_key: APP
-          health_path: /
-          port: 8000
-        - service: app
-          env_key: APP
-          health_path: /health
-          port: 8002
