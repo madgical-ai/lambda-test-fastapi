@@ -49,20 +49,9 @@ jobs:
         test -n "$digest" && test "$digest" != "null" || { echo ''missing digest''; exit 1; }
 
         '
-    - name: Extract image reference from contract
+    - name: Resolve image URI
       id: contract
-      if: github.event_name == 'workflow_run'
-      run: "set -euo pipefail\nregistry=\"$(jq -r '.producer.registry // empty' deploy-contract/contract.json)\"\nimage=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json)\"\ndigest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\nif [ -z \"$image\" ]; then\n  image=\"${{ github.repository }}\"\nfi\nif [ -n \"$registry\" ]; then\n  echo \"image=${registry}/${image}@${digest}\" >> \"$GITHUB_OUTPUT\"\nelse\n  echo \"image=${image}@${digest}\" >> \"$GITHUB_OUTPUT\"\nfi\n"
-    - name: Build image reference for manual dispatch
-      id: image
-      if: github.event_name == 'workflow_dispatch'
-      run: 'set -euo pipefail
-
-        tag="${{ inputs.image_tag || github.sha }}"
-
-        echo "image=${{ github.repository }}@$tag" >> "$GITHUB_OUTPUT"
-
-        '
+      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  registry=\"$(jq -r '.producer.registry // empty' deploy-contract/contract.json)\"\n  image=\"$(jq -r '.producer.image // empty' deploy-contract/contract.json)\"\n  digest=\"$(jq -r '.producer.digest' deploy-contract/contract.json)\"\n  test -n \"$registry\" || { echo 'missing registry in contract'; exit 1; }\n  test -n \"$image\" || { echo 'missing image in contract'; exit 1; }\n  test -n \"$digest\" && test \"$digest\" != \"null\" || { echo 'missing digest in contract'; exit 1; }\n  echo \"image=${registry}/${image}@${digest}\" >> \"$GITHUB_OUTPUT\"\nelse\n  echo \"image=${{ secrets.ECR_REPOSITORY_URL }}:${{ inputs.image_tag || github.sha }}\" >> \"$GITHUB_OUTPUT\"\nfi\n"
     - uses: aws-actions/configure-aws-credentials@v4
       with:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -79,7 +68,13 @@ jobs:
 
         '
     - name: Update Lambda container image
-      run: "set -euo pipefail\nif [ \"${{ github.event_name }}\" = \"workflow_run\" ]; then\n  image=\"${{ steps.contract.outputs.image }}\"\nelse\n  image=\"${{ steps.image.outputs.image }}\"\nfi\naws lambda update-function-code --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --image-uri \"$image\"\naws lambda wait function-updated-v2 --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\"\n"
+      run: 'set -euo pipefail
+
+        aws lambda update-function-code --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}" --image-uri "${{ steps.contract.outputs.image }}"
+
+        aws lambda wait function-updated-v2 --function-name "${{ secrets.LAMBDA_FUNCTION_NAME }}"
+
+        '
     - name: Publish Lambda version
       id: publish
       run: 'set -euo pipefail
