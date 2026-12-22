@@ -1,4 +1,4 @@
-'on':
+on:
   workflow_run:
     workflows:
     - CI
@@ -121,7 +121,7 @@ jobs:
         role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         aws-region: ${{ secrets.AWS_REGION }}
     - name: Verify live Lambda health
-      run: "set -euo pipefail\nstate=\"$(aws lambda get-function-configuration --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --query State --output text)\"\ntest \"$state\" = \"Active\"\nbase=\"${{ secrets.API_GATEWAY_URL }}\"\nbase=\"${base%/}\"\nfor i in $(seq 1 10); do\n  for path in /health /health/ /; do\n    curl -fsS \"$base$path\" && exit 0\n  done\n  sleep 6\ndone\necho \"Lambda healthcheck failed\" >&2\nexit 1\n"
+      run: "set -euo pipefail\nstate=\"$(aws lambda get-function-configuration --function-name \"${{ secrets.LAMBDA_FUNCTION_NAME }}\" --query State --output text)\"\ntest \"$state\" = \"Active\"\nbase=\"${{ secrets.API_GATEWAY_URL }}\"\nbase=\"${base%/}\"\nfor i in $(seq 1 10); do\n  for path in /health /health/ /; do\n    if curl -fsS \"$base$path\"; then\n      exit 0\n    fi\n  done\n  sleep 6\ndone\necho \"Lambda healthcheck failed\" >&2\nexit 1\n"
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
