@@ -168,7 +168,7 @@ jobs:
         prev="${{ needs.deploy.outputs.prev_version }}"
 
         if [ -z "$prev" ] || [ "$prev" = "None" ]; then
-          echo "No previous version captured; skipping rollback"
+          echo "No previous live version captured; skipping alias rollback."
           exit 0
         fi
 
