@@ -9,13 +9,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY ./requirements.txt /src/requirements.txt
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential libpq-dev curl \
-    && pip install --upgrade pip setuptools wheel \
+RUN pip install --upgrade pip setuptools wheel \
     && pip install --no-cache-dir -r /src/requirements.txt \
-    && rm -rf /var/lib/apt/lists/* /root/.cache/pip
+    && rm -rf /root/.cache/pip
 
-COPY . /src/
+COPY ./app /src/app
+COPY ./data /src/data
 
 RUN adduser --system --group appuser \
     && chown -R appuser:appuser /src
@@ -25,7 +24,7 @@ ENV PORT=8000 AWS_LWA_PORT=8000 AWS_LWA_READINESS_CHECK_PATH=/health
 USER appuser
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl --fail http://localhost:8000/ || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/', timeout=5)" || exit 1
 
 EXPOSE 8000
 
