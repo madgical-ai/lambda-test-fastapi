@@ -108,6 +108,8 @@ jobs:
     - uses: docker/build-push-action@v6
       id: push
       with:
+        provenance: false
+        sbom: false
         context: .
         push: true
         platforms: linux/amd64
